@@ -1390,10 +1390,14 @@ fn estimated_fit(p: &Paragraph, start: usize, width: f32, fonts: &Fonts, size: f
 }
 
 /// A lower bound on the shaped advance of `range`, or `None` when unshaped
-/// advances say nothing reliable: several spans, scaled text, tabs, or
-/// characters the selected face lacks. Kerning and ligatures only narrow
-/// text slightly, which the allowance covers.
+/// advances say nothing reliable: several spans, scaled text, tabs,
+/// characters the selected face lacks, or a script whose letters shaping
+/// joins, stacks or reorders, such as Arabic, where a word is far narrower
+/// than its letters one by one. Kerning and ligatures usually narrow other
+/// text only slightly, which the allowance covers; a word kerned at every
+/// pair by more than that can still be left for the next line.
 fn advance_floor(p: &Paragraph, range: Range<usize>, fonts: &Fonts, size: f32) -> Option<f32> {
+    use unicode_script::{Script, UnicodeScript};
     let [span] = p.spans.as_slice() else {
         return None;
     };
@@ -1405,6 +1409,21 @@ fn advance_floor(p: &Paragraph, range: Range<usize>, fonts: &Fonts, size: f32) -
     for c in p.text[range].trim_end_matches([' ', '\r', '\n']).chars() {
         if c == '\u{ad}' {
             continue;
+        }
+        if !c.is_ascii()
+            && !matches!(
+                c.script(),
+                Script::Common
+                    | Script::Inherited
+                    | Script::Latin
+                    | Script::Greek
+                    | Script::Cyrillic
+                    | Script::Han
+                    | Script::Hiragana
+                    | Script::Katakana
+            )
+        {
+            return None;
         }
         let glyph = face.glyph_index(c).filter(|_| c != '\t')?;
         units += u32::from(face.glyph_hor_advance(glyph)?);

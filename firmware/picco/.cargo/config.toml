@@ -3,7 +3,11 @@ target = "xtensa-esp32s3-espidf"
 
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
-rustflags = ["--cfg", "espidf_time64"]
+# The processor's compare-and-swap instruction is not atomic on a word in
+# external RAM, where the heap and worker stacks are. Without it, atomic
+# operations call ESP-IDF's routines, which take a lock for such a word; the
+# C code is built the same way. See docs/picco-firmware.md.
+rustflags = ["--cfg", "espidf_time64", "-C", "target-feature=-s32c1i"]
 
 [unstable]
 build-std = ["std", "panic_abort"]

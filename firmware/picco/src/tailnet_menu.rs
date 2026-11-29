@@ -55,6 +55,8 @@ pub struct Manager {
     slot: Arc<Mutex<Slot>>,
     /// When the session is next polled from the main loop.
     next_poll: Instant,
+    /// When the session was last in use; see [`Self::close_if_idle`].
+    used: Instant,
     rows: Vec<String>,
 }
 impl Default for Manager {
@@ -79,6 +81,7 @@ impl Manager {
             awaited: false,
             slot: Default::default(),
             next_poll: Instant::now(),
+            used: Instant::now(),
             rows: vec!["Disconnected".into()],
         }
     }
@@ -124,6 +127,18 @@ impl Manager {
         };
         self.publish();
         result
+    }
+    /// Closes a session that nothing has used for `limit`. Whoever needs
+    /// one next opens it with [`Self::ensure`].
+    pub fn close_if_idle(&mut self, in_use: bool, limit: Duration) {
+        let now = Instant::now();
+        if in_use || self.runtime.is_none() || self.stopping {
+            self.used = now;
+        } else if now.duration_since(self.used) >= limit {
+            #[cfg(target_os = "espidf")]
+            log::info!("Tailnet session closed: idle");
+            self.close_and_wait(Duration::ZERO);
+        }
     }
     /// Shows requests the current session. They look from their own threads,
     /// so every change made here on the main loop is copied out.

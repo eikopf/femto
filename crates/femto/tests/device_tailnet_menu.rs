@@ -259,6 +259,24 @@ fn a_routed_service_opens_one_session_without_showing_the_panel() {
     assert!(manager.close_and_wait(Duration::ZERO));
 }
 #[test]
+fn an_unused_session_closes_and_the_next_request_opens_another() {
+    let dir = configuration();
+    let mut manager = tailnet_menu::Manager::new(dir.path().join("tailnet.json"));
+    STATE.with_borrow_mut(|s| s.joined = true);
+    manager.ensure().unwrap();
+    manager.close_if_idle(true, Duration::ZERO);
+    manager.close_if_idle(false, Duration::from_secs(60));
+    assert!(manager.driver().is_some());
+    manager.close_if_idle(false, Duration::ZERO);
+    assert!(manager.driver().is_none());
+    assert!(matches!(manager.session()(), tailnet_menu::Session::Absent));
+    manager.ensure().unwrap();
+    assert!(manager.driver().is_some());
+    assert_eq!(STATE.with_borrow(|s| s.starts), 2);
+    assert!(manager.close_and_wait(Duration::ZERO));
+}
+
+#[test]
 fn a_service_asking_before_the_clock_is_set_gets_its_session_when_it_is() {
     use tailnet_menu::Session;
     let dir = configuration();

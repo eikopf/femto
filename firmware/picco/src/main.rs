@@ -103,6 +103,18 @@ fn report_tasks(previous: &mut std::collections::BTreeMap<u32, u32>) {
 
 /// Names the book being opened at startup until its first page is shown.
 const OPENING_MARKER: &str = "/sdcard/femto/.opening";
+/// How long after the last input an open menu counts as in use. Past it the
+/// radio dozes between beacons and the loop waits longer, as on a page; a
+/// request started later wakes the radio itself. Half a minute is longer
+/// than reading a screen of entries takes, and far shorter than a menu left
+/// open until automatic sleep.
+const MENU_ATTENTION: Duration = Duration::from_secs(30);
+/// How long a tailnet session nothing uses stays open. An open session keeps
+/// the radio awake and the processor from sleeping, and opening one again
+/// takes about ten seconds of the same, so holding one for longer than that
+/// only pays when a request follows; half a minute covers requests made one
+/// after another, such as sync on opening a book and then a catalog page.
+const TAILNET_IDLE: Duration = Duration::from_secs(30);
 
 fn run() -> Result<(), String> {
     let mut awake = power::Awake::open()?;
@@ -298,10 +310,10 @@ fn run() -> Result<(), String> {
     let mut busy_since: Option<(Instant, bool)> = None;
     let mut power_log = crash::PowerLog::start(conditions(&screen, &reader.state));
     // Keeps the radio awake while network work is in flight, and while a
-    // menu is open, because a request starts from one.
+    // menu is in use, because a request starts from one.
     macro_rules! attend {
         () => {
-            let networking = ui.is_open()
+            let networking = (ui.is_open() && last_input.elapsed() < MENU_ATTENTION)
                 || screen.catalog.is_busy()
                 || updater.is_busy()
                 || screen.tailnet.driver().is_some()
@@ -384,6 +396,7 @@ fn run() -> Result<(), String> {
                 Command::Battery(seconds) => {
                     unhosted = Some(Instant::now() + Duration::from_secs(seconds.into()));
                     power_log.line("test on battery", conditions(&screen, &reader.state));
+                    console::set_attached(false);
                     None
                 }
                 Command::Turns { count, every } => {
@@ -691,6 +704,14 @@ fn run() -> Result<(), String> {
             render(&mut reader, &ui, &mut plane)?;
             screen.present(&plane)?;
         }
+        screen.tailnet.close_if_idle(
+            ui.is_tailnet_open()
+                || (ui.is_open() && last_input.elapsed() < MENU_ATTENTION)
+                || retiring.is_some()
+                || screen.catalog.is_busy()
+                || kosync.as_ref().is_some_and(|sync| sync.is_busy()),
+            TAILNET_IDLE,
+        );
         if screen.tailnet.poll(&mut ui) {
             render(&mut reader, &ui, &mut plane)?;
             screen.present(&plane)?;
@@ -922,11 +943,10 @@ fn run() -> Result<(), String> {
         // device awake; it is then powered and usually being driven over USB.
         // The idle interval starts again when the host leaves.
         if unhosted.is_some_and(|until| Instant::now() >= until) {
-            // The host gave up on a device that slept through its requests.
-            // It looks again when one attaches, and the restart keeps the
-            // device awake for long enough to answer.
+            // The restart keeps the device awake for long enough to answer
+            // the host that now finds it attached.
             power_log.line("test on battery over", conditions(&screen, &reader.state));
-            console::reattach();
+            console::set_attached(true);
             unsafe { esp_idf_svc::sys::esp_restart() }
         }
         let hosted =
@@ -946,7 +966,7 @@ fn run() -> Result<(), String> {
             && !dirty
             && carry.is_none()
             && retiring.is_none()
-            && !ui.is_open()
+            && !(ui.is_open() && last_input.elapsed() < MENU_ATTENTION)
             && !ui.is_busy()
             && screen.tailnet.driver().is_none()
             && !cfg!(feature = "bluetooth");

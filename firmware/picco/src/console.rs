@@ -124,13 +124,19 @@ fn list(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Prints the first lines of a text file, such as the crash record. Lines
-/// are cut to what a log line carries.
+/// Prints the last lines of a text file: the records on the card grow at
+/// the end, and the newest are the ones asked about. Lines are cut to what a
+/// log line carries.
 fn show(file: &Path) -> Result<(), String> {
-    use std::io::{BufRead, Read};
+    use std::io::{BufRead, Seek, SeekFrom};
     const SHOWN: u64 = 16 * 1024;
-    let file = fs::File::open(file).map_err(|e| e.to_string())?;
-    for line in std::io::BufReader::new(file.take(SHOWN)).split(b'\n') {
+    let mut file = fs::File::open(file).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let skipped = len.saturating_sub(SHOWN);
+    file.seek(SeekFrom::Start(skipped)).map_err(|e| e.to_string())?;
+    // A start inside the file is most likely inside a line.
+    let whole = usize::from(skipped > 0);
+    for line in std::io::BufReader::new(file).split(b'\n').skip(whole) {
         let line = line.map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&line[..line.len().min(200)]);
         log::info!("USB cat: {}", text.trim_end());

@@ -20,7 +20,7 @@ The USB Serial/JTAG console accepts newline-terminated commands from a physicall
 | `femto turns COUNT SECONDS` | Turns that many pages forward, one every so many seconds, as inputs: a reader unplugged after the command reads by itself, so a discharge can be measured without anyone turning pages |
 | `femto battery SECONDS` | Behaves for that long as with no USB host attached: the reader takes itself off the USB bus, so the processor may sleep between polls, and when the time is up it attaches again and restarts. `power.log` gets a line at each end, and the second gives the figures for the time between. Automatic sleep applies as on battery unless `femto awake` was sent first, and a reader that sleeps this way needs the power button |
 | `femto sleep SECONDS` | Sleeps as the power button would and wakes unaided after the given time, at least 5 seconds. If the wake fails, only the power button brings the reader back |
-| `femto cat PATH` | Prints the first 16 KiB of a text file below `/sdcard/femto`, one log line per line, each cut to 200 bytes |
+| `femto cat PATH` | Prints the last 16 KiB of a text file below `/sdcard/femto`, one log line per line, each cut to 200 bytes |
 | `femto tasks` | Logs each task's lowest stack headroom in bytes and its share of processor time since the previous report, out of 200% for the two cores, then the power-management locks and the time spent in each power mode since start |
 | `femto fault` | Panics, to test the crash record; the reader restarts |
 | `femto relay` | Makes tailnet sessions opened afterwards discard direct datagrams other than STUN until restart, so that peers are reached through relays only |

@@ -1,4 +1,12 @@
-use femto_picco_board::wifi::{Action, Credentials, Error, Retry};
+use femto_picco_board::wifi::{Action, Credentials, Error, Retry, Search};
+#[test]
+fn looks_for_a_network_grow_rarer_until_there_is_reason_to_expect_one() {
+    let mut search = Search::default();
+    let waits: Vec<_> = (0..7).map(|_| search.wait() / 1000).collect();
+    assert_eq!(waits, [30, 60, 120, 240, 480, 480, 480]);
+    search.start_over();
+    assert_eq!(search.wait(), 30_000);
+}
 #[test]
 fn bounded_credentials_validate_without_secret_error_text() {
     let valid = br#"{"version":1,"ssid":"Reader network","password":"secret pass"}"#;

@@ -129,7 +129,7 @@ impl Awake {
 }
 
 /// The power-management report: locks, and time in each mode since start.
-fn modes() -> Option<String> {
+pub fn modes() -> Option<String> {
     let (mut text, mut len) = (std::ptr::null_mut(), 0);
     unsafe {
         let stream = sys::open_memstream(&mut text, &mut len);

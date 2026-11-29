@@ -75,7 +75,16 @@ fn report_heap(stage: &str) {
 /// Logs each task's lowest stack headroom in bytes and its share of
 /// processor time since the previous report, out of 200% for two cores.
 fn report_tasks(previous: &mut std::collections::BTreeMap<u32, u32>) {
+    for line in task_shares(previous) {
+        log::info!("{line}");
+    }
+}
+
+/// Each task's free stack and its share of the processor time since the
+/// last call with the same record, a line for each.
+fn task_shares(previous: &mut std::collections::BTreeMap<u32, u32>) -> Vec<String> {
     use esp_idf_svc::sys;
+    let mut lines = Vec::new();
     let mut tasks = vec![sys::TaskStatus_t::default(); 48];
     let mut total = 0;
     let count =
@@ -92,13 +101,14 @@ fn report_tasks(previous: &mut std::collections::BTreeMap<u32, u32>) {
                 .insert(task.xTaskNumber, task.ulRunTimeCounter)
                 .unwrap_or(0),
         );
-        log::info!(
+        lines.push(format!(
             "Task {name}: stack_free={} cpu={:.1}%",
             task.usStackHighWaterMark,
             100.0 * f64::from(ran) / f64::from(elapsed)
-        );
+        ));
     }
-    log::info!("Tasks: {count} over {} ms", elapsed / 1000);
+    lines.push(format!("Tasks: {count} over {} ms", elapsed / 1000));
+    lines
 }
 
 /// Names the book being opened at startup until its first page is shown.
@@ -351,11 +361,15 @@ fn run() -> Result<(), String> {
     let mut turns = None::<(u16, Duration, Instant)>;
     // Until when an attached USB host is treated as absent.
     let mut unhosted = None::<Instant>;
-    // Nothing is in progress, so the loop can wait longer for input; each
-    // pass wakes the processor from light sleep.
+    // Processor time per task when that began.
+    let mut window_tasks = std::collections::BTreeMap::new();
+    // Nothing is in progress, so the loop can wait longer for input, which
+    // ends the wait at once; each pass wakes the processor from light sleep.
+    // What is left to a quiet pass is counted in seconds or more: joining
+    // Wi-Fi again, the sleep timer, and the records of power use.
     let mut quiet = false;
     loop {
-        screen.wait_event(Duration::from_millis(if quiet { 100 } else { 10 }));
+        screen.wait_event(Duration::from_millis(if quiet { 1000 } else { 10 }));
         screen.poll_wifi();
         // A carried event is handled before any new console command is read.
         let command = if carry.is_some() {
@@ -396,6 +410,10 @@ fn run() -> Result<(), String> {
                 Command::Battery(seconds) => {
                     unhosted = Some(Instant::now() + Duration::from_secs(seconds.into()));
                     power_log.line("test on battery", conditions(&screen, &reader.state));
+                    if let Some(report) = power::modes() {
+                        let _ = std::fs::write("/sdcard/femto/power-modes-before.txt", report);
+                    }
+                    task_shares(&mut window_tasks);
                     console::set_attached(false);
                     None
                 }
@@ -843,12 +861,16 @@ fn run() -> Result<(), String> {
                 log::info!("Sync on opening: started={started}");
             }
         }
-        if reader.state.check_updates && !update_checked && online {
+        if reader.state.check_updates && !update_checked && online && clock::ready() {
             update_checked = true;
-            if let Err(error) = updater.check(true) {
-                log::warn!("Update check not started: {error}");
+            if update::Updater::checked_lately() {
+                log::info!("Update check: nothing newer within the last day");
+            } else {
+                if let Err(error) = updater.check(true) {
+                    log::warn!("Update check not started: {error}");
+                }
+                ui.set_update(Some(updater.view()));
             }
-            ui.set_update(Some(updater.view()));
         }
         let (update_changed, update_error) = updater.poll();
         // A download redraws its progress every few seconds at most.
@@ -946,6 +968,10 @@ fn run() -> Result<(), String> {
             // The restart keeps the device awake for long enough to answer
             // the host that now finds it attached.
             power_log.line("test on battery over", conditions(&screen, &reader.state));
+            if let Some(mut report) = power::modes() {
+                report.push_str(&task_shares(&mut window_tasks).join("\n"));
+                let _ = std::fs::write("/sdcard/femto/power-modes.txt", report);
+            }
             console::set_attached(true);
             unsafe { esp_idf_svc::sys::esp_restart() }
         }

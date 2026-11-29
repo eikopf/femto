@@ -262,6 +262,20 @@ pub enum Activation {
 }
 
 /// Finds, downloads and offers firmware updates; one network job at a time.
+/// The settings key for when a check last found nothing newer, in seconds
+/// since 1970.
+const CHECKED: &str = "update_checked";
+
+fn unix_now() -> Option<u64> {
+    crate::clock::ready().then_some(())?;
+    Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs(),
+    )
+}
+
 pub struct Updater {
     step: Step,
     job: Option<Job>,
@@ -358,6 +372,19 @@ impl Updater {
             .map_err(|e| e.to_string())
     }
 
+    /// Whether a check found nothing newer within the last day. A check
+    /// keeps the radio and processor busy for five to twelve seconds, at
+    /// every start without this, and a release is no worse for being
+    /// noticed a day later.
+    pub fn checked_lately() -> bool {
+        const DAY: u64 = 24 * 60 * 60;
+        let checked = crate::nvs::get(CHECKED)
+            .ok()
+            .flatten()
+            .and_then(|bytes| Some(u64::from_le_bytes(bytes.as_slice().try_into().ok()?)));
+        matches!((checked, unix_now()), (Some(at), Some(now)) if at <= now && now - at < DAY)
+    }
+
     /// Starts looking for a newer release. `quiet` suppresses its failure.
     pub fn check(&mut self, quiet: bool) -> Result<(), String> {
         if self.job.is_none() {
@@ -408,6 +435,11 @@ impl Updater {
             Some(Job::Check(task)) => flatten(task.join()).map(|release| {
                 let newer = numbers(&release.version) > numbers(&running());
                 log::info!("Update check: latest {} newer={newer}", release.version);
+                // A newer release is looked for again at every start, which
+                // is what shows it there until it is installed.
+                if let (false, Some(now)) = (newer, unix_now()) {
+                    let _ = crate::nvs::set(CHECKED, &now.to_le_bytes());
+                }
                 self.step = if newer {
                     Step::Available(release)
                 } else {

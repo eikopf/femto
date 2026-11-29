@@ -7,7 +7,7 @@ use esp_idf_svc::{
         AuthMethod, ClientConfiguration, Configuration, EspWifi, ScanMethod, config::ScanConfig,
     },
 };
-use femto_picco_board::wifi::{Action, Credentials, Retry, Saved};
+use femto_picco_board::wifi::{Action, Credentials, Retry, Saved, Search};
 use std::{
     sync::{
         Arc,
@@ -66,6 +66,7 @@ pub struct Station {
     started: Instant,
     next_poll: Instant,
     next_scan: Instant,
+    search: Search,
     /// Whether modem sleep is off; see [`Self::set_attentive`].
     attentive: bool,
 }
@@ -122,6 +123,7 @@ impl Station {
             started: now,
             next_poll: now,
             next_scan: now,
+            search: Search::default(),
             attentive: false,
         };
         if station.saved.enabled()
@@ -149,6 +151,7 @@ impl Station {
             self.attentive = false;
         }
         self.next_scan = Instant::now();
+        self.search.start_over();
         self.changed = true;
         self.rejoin();
         Ok(())
@@ -194,6 +197,11 @@ impl Station {
         };
         if unsafe { sys::esp_wifi_set_ps(mode) } == sys::ESP_OK {
             self.attentive = attentive;
+        }
+        // A menu in use or a request is reason to look for a network now.
+        if attentive && self.target.is_none() {
+            self.search.start_over();
+            self.next_scan = self.next_scan.min(Instant::now());
         }
     }
 
@@ -340,7 +348,10 @@ impl Station {
         }
         self.scanning = false;
         self.changed = true;
-        self.next_scan = Instant::now() + Duration::from_secs(30);
+        // A look asked for from the menu is not followed at once by another.
+        self.next_scan = self
+            .next_scan
+            .max(Instant::now() + Duration::from_secs(30));
         let found = match driver.get_scan_result() {
             Ok(found) => found,
             Err(error) => {
@@ -396,12 +407,13 @@ impl Station {
             self.direct = false;
             self.online = false;
             self.next_scan = now;
+            self.search.start_over();
             self.changed = true;
         }
         if self.target.is_none() {
             // Look for a remembered network now and then while idle.
-            if !self.saved.is_empty() && now >= self.next_scan {
-                self.next_scan = now + Duration::from_secs(30);
+            if self.saved.enabled() && !self.saved.is_empty() && now >= self.next_scan {
+                self.next_scan = now + Duration::from_millis(self.search.wait());
                 if let Err(error) = self.scan() {
                     log::warn!("{error}");
                 }

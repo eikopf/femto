@@ -1,8 +1,9 @@
 use crate::light_command::LightCommand;
 use esp_idf_svc::hal::{
     delay::TickType,
-    gpio::{Input, Output, PinDriver},
+    gpio::{Input, InterruptType, Output, PinDriver},
     i2c::I2cDriver,
+    task,
 };
 use femto_picco_board::{
     input::{Buttons, Press, Turn, ViewGate},
@@ -244,10 +245,80 @@ enum Command {
     },
 }
 
+/// Wakes the input task from its wait for a control. It holds the task's
+/// handle only while the task runs.
+#[derive(Clone, Default)]
+struct Waker(Arc<Mutex<usize>>);
+const WAKE: core::num::NonZeroU32 = core::num::NonZeroU32::MIN;
+impl Waker {
+    fn wake(&self) {
+        if let Ok(handle) = self.0.lock()
+            && *handle != 0
+        {
+            unsafe { task::notify(*handle as _, WAKE) };
+        }
+    }
+    fn set(&self, handle: usize) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = handle;
+    }
+}
+
+/// The controls set up by [`wake_on_low`], as pin numbers plus one.
+static WAKING: [core::sync::atomic::AtomicU8; 4] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; 4];
+
+/// Undoes [`wake_on_low`] before a restart. A restart resets the processor
+/// and not the pins, and whatever starts next inherits them: the stock
+/// recovery application, which installs updates, restarted about once a
+/// second without end when it started with these settings in place, until
+/// a reset of the whole chip cleared them.
+extern "C" fn release_controls() {
+    use esp_idf_svc::sys;
+    for pin in &WAKING {
+        let pin = pin.swap(0, Ordering::Relaxed);
+        if pin != 0 {
+            let pin = i32::from(pin - 1);
+            unsafe {
+                sys::gpio_intr_disable(pin);
+                sys::gpio_wakeup_disable(pin);
+                sys::gpio_set_intr_type(pin, sys::gpio_int_type_t_GPIO_INTR_DISABLE);
+            }
+        }
+    }
+}
+
+/// Has a control wake the processor from light sleep and then the input
+/// task, while it is held low. The driver stops listening to a control that
+/// has woken the task, which is what keeps a held one from doing so without
+/// end; [`PinDriver::enable_interrupt`] listens again.
+fn wake_on_low(pin: &mut PinDriver<'static, Input>, handle: usize) -> Result<(), String> {
+    use esp_idf_svc::sys;
+    let slot = WAKING
+        .iter()
+        .find(|slot| slot.load(Ordering::Relaxed) == 0)
+        .ok_or("too many controls")?;
+    slot.store(pin.pin() + 1, Ordering::Relaxed);
+    pin.set_interrupt_type(InterruptType::LowLevel)
+        .map_err(|e| e.to_string())?;
+    // Only a notification is sent, which an interrupt handler may do.
+    unsafe {
+        pin.subscribe(move || {
+            task::notify_and_yield(handle as _, WAKE);
+        })
+        .map_err(|e| e.to_string())?;
+        sys::esp!(sys::gpio_wakeup_enable(
+            pin.pin().into(),
+            sys::gpio_int_type_t_GPIO_INTR_LOW_LEVEL
+        ))
+        .map_err(|e| e.to_string())
+    }
+}
+
 pub struct InputTask {
     events: Receiver<(u64, Instant, Event)>,
     battery: Arc<Mutex<Option<(Instant, femto_picco_board::battery::Sample)>>>,
     commands: SyncSender<Command>,
+    waker: Waker,
     stop: Arc<AtomicBool>,
     long_presses: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -256,21 +327,25 @@ pub struct InputTask {
     waited: std::cell::RefCell<Option<(u64, Instant, Event)>>,
 }
 
-/// How often the controls are sampled while one is in use, and otherwise.
-/// Every sample wakes the processor from light sleep for about three
-/// milliseconds. The slower rate adds at most its period to the 30 ms a
-/// press takes to be accepted, and is shorter than a press.
+/// How often the controls are sampled while one is in use. Otherwise the
+/// task waits for one to be touched, so that the processor can stay in light
+/// sleep; every sample wakes it for about three milliseconds.
 const ACTIVE_SAMPLE: Duration = Duration::from_millis(10);
+/// The rate when the controls cannot wake the task. It adds at most its
+/// period to the 30 ms a press takes to be accepted, and is shorter than a
+/// press.
 const IDLE_SAMPLE: Duration = Duration::from_millis(30);
-/// How long after the last use the faster rate is kept, which covers the
+/// How long after the last use the controls are sampled, which covers the
 /// gaps inside a gesture and the long-press threshold.
 const ACTIVE_FOR: Duration = Duration::from_millis(600);
+/// How often the battery is read.
+const BATTERY_EVERY: Duration = Duration::from_secs(30);
 
 impl InputTask {
     pub fn start(
-        previous: PinDriver<'static, Input>,
-        next: PinDriver<'static, Input>,
-        select: PinDriver<'static, Input>,
+        mut previous: PinDriver<'static, Input>,
+        mut next: PinDriver<'static, Input>,
+        mut select: PinDriver<'static, Input>,
         mut touch: Option<TouchDevice>,
         mut read_battery: impl FnMut() -> Option<[u16; 3]> + Send + 'static,
     ) -> Result<Self, String> {
@@ -282,6 +357,8 @@ impl InputTask {
         let stopped = stop.clone();
         let long_presses = Arc::new(AtomicBool::new(false));
         let long = long_presses.clone();
+        let waker = Waker::default();
+        let running = waker.clone();
         let worker = thread::Builder::new()
             .name("femto-input".into())
             .stack_size(8192)
@@ -294,8 +371,31 @@ impl InputTask {
                 let mut view = ViewGate::default();
                 let mut used = Instant::now();
                 let mut request = None;
+                let handle = task::current().map_or(0, |handle| handle as usize);
+                running.set(handle);
+                let woken = (|| {
+                    if handle == 0 {
+                        return Err("no task handle".to_string());
+                    }
+                    esp_idf_svc::sys::esp!(unsafe {
+                        esp_idf_svc::sys::esp_register_shutdown_handler(Some(release_controls))
+                    })
+                    .map_err(|e| e.to_string())?;
+                    wake_on_low(&mut previous, handle)?;
+                    wake_on_low(&mut next, handle)?;
+                    wake_on_low(&mut select, handle)?;
+                    if let Some(device) = &mut touch {
+                        wake_on_low(&mut device.irq, handle)?;
+                    }
+                    esp_idf_svc::sys::esp!(unsafe {
+                        esp_idf_svc::sys::esp_sleep_enable_gpio_wakeup()
+                    })
+                    .map_err(|e| e.to_string())
+                })()
+                .inspect_err(|error| log::warn!("Controls are sampled, not awaited: {error}"))
+                .is_ok();
                 while !stopped.load(Ordering::Relaxed) {
-                    if battery_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
+                    if battery_at.is_none_or(|at| at.elapsed() >= BATTERY_EVERY) {
                         let adc_mv = read_battery();
                         let charger = touch.as_mut().and_then(|device| {
                             device
@@ -398,21 +498,36 @@ impl InputTask {
                     if touched || previous.is_low() || next.is_low() || select.is_low() {
                         used = Instant::now();
                     }
-                    // A request cuts the wait short and is served next.
-                    request = requests
-                        .recv_timeout(if used.elapsed() < ACTIVE_FOR {
-                            ACTIVE_SAMPLE
-                        } else {
-                            IDLE_SAMPLE
-                        })
-                        .ok();
+                    if used.elapsed() < ACTIVE_FOR || !woken {
+                        // A request cuts the wait short and is served next.
+                        request = requests
+                            .recv_timeout(if woken { ACTIVE_SAMPLE } else { IDLE_SAMPLE })
+                            .ok();
+                        continue;
+                    }
+                    // A control that is low wakes the task at once. One that
+                    // cannot be read is not listened to: nothing would
+                    // release it.
+                    let _ = previous.enable_interrupt();
+                    let _ = next.enable_interrupt();
+                    let _ = select.enable_interrupt();
+                    if let Some(device) = touch.as_mut().filter(|device| device.enabled) {
+                        let _ = device.irq.enable_interrupt();
+                    }
+                    let due = battery_at
+                        .map_or(Duration::ZERO, |at| BATTERY_EVERY.saturating_sub(at.elapsed()));
+                    task::wait_notification(TickType::from(due).ticks());
                 }
+                running.set(0);
+                release_controls();
+                unsafe { esp_idf_svc::sys::esp_unregister_shutdown_handler(Some(release_controls)) };
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             events,
             battery,
             commands,
+            waker,
             stop,
             long_presses,
             worker: Some(worker),
@@ -438,6 +553,7 @@ impl InputTask {
         self.commands
             .try_send(Command::Light(command))
             .map_err(|e| format!("Frontlight command unavailable: {e}"))?;
+        self.waker.wake();
         reply.wait()
     }
     pub fn set_view(&mut self, orientation: Orientation, paused: bool) -> Result<(), String> {
@@ -454,6 +570,7 @@ impl InputTask {
                 reply,
             })
             .map_err(|_| "Input view command unavailable".to_string())?;
+        self.waker.wake();
         result
             .recv_timeout(Duration::from_secs(1))
             .map_err(|_| "Input view result unknown: stop rendering".to_string())?;
@@ -483,6 +600,7 @@ impl InputTask {
 impl Drop for InputTask {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.waker.wake();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

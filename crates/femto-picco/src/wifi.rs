@@ -174,6 +174,29 @@ enum Phase {
     Online,
     Disabled,
 }
+/// How long to leave between looks for a remembered network while none is
+/// in range. A look keeps the radio on for about three seconds, so one every
+/// half minute costs a tenth of a radio left on, for as long as the reader is
+/// used away from its networks. Each look that finds nothing doubles the
+/// wait, up to eight minutes, where the looks cost less than the processor's
+/// sleep does; whoever has reason to expect a network starts over.
+#[derive(Default)]
+pub struct Search {
+    fruitless: u8,
+}
+impl Search {
+    /// The wait before the next look, in milliseconds, counting this one as
+    /// having found nothing.
+    pub fn wait(&mut self) -> u64 {
+        let wait = 30_000 << self.fruitless.min(4);
+        self.fruitless = self.fruitless.saturating_add(1);
+        wait
+    }
+    pub fn start_over(&mut self) {
+        self.fruitless = 0;
+    }
+}
+
 pub struct Retry {
     phase: Phase,
     next: u64,

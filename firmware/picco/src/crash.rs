@@ -6,6 +6,7 @@ use std::{
     fmt::Arguments,
     fs,
     io::Write,
+    sync::atomic::{AtomicU8, AtomicU32, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -53,25 +54,59 @@ pub struct PowerLog {
     at: std::time::Instant,
     /// Microseconds since start, and of them in light sleep, at the last line.
     seen: (i64, u64),
+    /// Pages turned since the last line.
+    pages: u32,
+    /// How long the radio was kept awake since the last line, and since
+    /// when it has been.
+    radio: std::time::Duration,
+    radio_since: Option<std::time::Instant>,
+}
+/// What the reader was set to when a line was written; each changes what
+/// the battery figures mean.
+pub struct Conditions {
+    pub battery: Option<femto_picco_board::battery::Sample>,
+    pub frontlight: u8,
+    pub wifi: &'static str,
 }
 impl PowerLog {
     const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
-    pub fn start(battery: Option<femto_picco_board::battery::Sample>) -> Self {
+    pub fn start(conditions: Conditions) -> Self {
         let mut log = Self {
             at: std::time::Instant::now(),
             seen: (0, 0),
+            pages: 0,
+            radio: std::time::Duration::ZERO,
+            radio_since: None,
         };
-        log.line(started(), battery);
+        log.line(started(), conditions);
         log
     }
-    pub fn poll(&mut self, battery: Option<femto_picco_board::battery::Sample>) {
-        if self.at.elapsed() >= Self::EVERY {
-            self.line("awake", battery);
+    /// Whether a line is due; the caller then gathers the conditions.
+    pub fn due(&self) -> bool {
+        self.at.elapsed() >= Self::EVERY
+    }
+    pub fn page(&mut self) {
+        self.pages += 1;
+    }
+    /// Notes whether the radio is being kept awake between beacons.
+    pub fn radio(&mut self, awake: bool) {
+        match (awake, self.radio_since) {
+            (true, None) => self.radio_since = Some(std::time::Instant::now()),
+            (false, Some(since)) => {
+                self.radio += since.elapsed();
+                self.radio_since = None;
+            }
+            _ => {}
         }
     }
     /// The share of the time since the last line that the processor spent
     /// in light sleep is the figure that says what reading costs.
-    pub fn line(&mut self, event: &str, battery: Option<femto_picco_board::battery::Sample>) {
+    pub fn line(&mut self, event: &str, conditions: Conditions) {
+        let Conditions {
+            battery,
+            frontlight,
+            wifi,
+        } = conditions;
         let now = (
             unsafe { sys::esp_timer_get_time() },
             crate::power::light_sleep_micros().unwrap_or(0),
@@ -84,11 +119,25 @@ impl PowerLog {
         } else {
             0
         };
+        // The time awake so far counts towards this line.
+        let held = self.radio_since.is_some();
+        self.radio(false);
+        self.radio(held);
+        let radio = if elapsed > 0 {
+            100 * self.radio.as_micros() as u64 / elapsed as u64
+        } else {
+            0
+        };
+        let pages = self.pages;
+        (self.radio, self.pages) = (std::time::Duration::ZERO, 0);
+        let rest = format!(
+            "light sleep {asleep}%, radio awake {radio}%, {pages} pages, frontlight {frontlight}, {wifi}"
+        );
         match battery {
             Some(battery) => append(
                 "power",
                 format_args!(
-                    "{event}, battery {} mV {}% {:?}, light sleep {asleep}%",
+                    "{event}, battery {} mV {}% {:?}, {rest}",
                     battery.millivolts.unwrap_or(0),
                     battery.percentage.unwrap_or(0),
                     battery.power,
@@ -96,7 +145,7 @@ impl PowerLog {
             ),
             None => append(
                 "power",
-                format_args!("{event}, battery unread, light sleep {asleep}%"),
+                format_args!("{event}, battery unread, {rest}"),
             ),
         }
     }
@@ -135,15 +184,79 @@ pub fn install() {
     }));
 }
 
-/// Records that the reader stopped with an error it could not handle.
-pub fn stopped(error: &str) {
-    record(format_args!("stopped: {error}"));
+/// What survives a restart and deep sleep, but not a power cycle: the stops
+/// in a row with no input between them, and the last stop's error for the
+/// next start to record. The mark says this firmware wrote them.
+#[unsafe(link_section = ".rtc_noinit")]
+static MARK: AtomicU32 = AtomicU32::new(0);
+#[unsafe(link_section = ".rtc_noinit")]
+static STOPS: AtomicU32 = AtomicU32::new(0);
+#[unsafe(link_section = ".rtc_noinit")]
+static ERROR_LEN: AtomicU32 = AtomicU32::new(0);
+#[unsafe(link_section = ".rtc_noinit")]
+static ERROR: [AtomicU8; 160] = [const { AtomicU8::new(0) }; 160];
+const WRITTEN: u32 = 0x73_74_6f_70;
+/// A fault that returns at every start would otherwise restart the reader
+/// until the battery is empty.
+const RESTARTS: u32 = 2;
+
+/// An input was handled, so the reader works: later stops count afresh.
+pub fn working() {
+    STOPS.store(0, Ordering::Relaxed);
 }
 
-/// Records a start that followed a fault. Called once the card is mounted.
+/// Leaves a reader that stopped with an error it could not handle usable
+/// again. `run` has returned, so nothing reads the buttons and the card is
+/// unmounted: the reader restarts, and after stopping at several starts in
+/// a row it sleeps until the power button is pressed instead. The next
+/// start records the error.
+pub fn recover(error: &str) -> ! {
+    let stops = if MARK.swap(WRITTEN, Ordering::Relaxed) == WRITTEN {
+        STOPS.load(Ordering::Relaxed)
+    } else {
+        0
+    };
+    let kept = error.as_bytes().iter().zip(&ERROR);
+    ERROR_LEN.store(kept.len() as u32, Ordering::Relaxed);
+    for (byte, slot) in kept {
+        slot.store(*byte, Ordering::Relaxed);
+    }
+    if stops < RESTARTS {
+        STOPS.store(stops + 1, Ordering::Relaxed);
+        unsafe { sys::esp_restart() }
+    }
+    // A press of the power button gets the same number of attempts again.
+    STOPS.store(0, Ordering::Relaxed);
+    crate::power::enter(None)
+}
+
+/// Records a stop the previous start kept for this one.
+fn note_stop() {
+    if MARK.load(Ordering::Relaxed) != WRITTEN {
+        return;
+    }
+    let length = ERROR_LEN.swap(0, Ordering::Relaxed) as usize;
+    if length == 0 || length > ERROR.len() {
+        return;
+    }
+    let error: Vec<u8> = ERROR[..length]
+        .iter()
+        .map(|byte| byte.load(Ordering::Relaxed))
+        .collect();
+    let (error, stops) = (String::from_utf8_lossy(&error), STOPS.load(Ordering::Relaxed));
+    log::warn!("Previous start stopped: {error}");
+    match stops {
+        0 => record(format_args!("stopped: {error}; slept after {} stops in a row", RESTARTS + 1)),
+        stops => record(format_args!("stopped: {error}; restarted, stop {stops} in a row")),
+    }
+}
+
+/// Records a start that followed a fault or a stop. Called once the card is
+/// mounted.
 /// A fault the panic hook could not record, such as a watchdog or a memory
 /// access, leaves only this.
 pub fn note_restart() {
+    note_stop();
     let reason = match unsafe { sys::esp_reset_reason() } {
         sys::esp_reset_reason_t_ESP_RST_PANIC => "a panic or processor exception",
         sys::esp_reset_reason_t_ESP_RST_INT_WDT => "the interrupt watchdog",

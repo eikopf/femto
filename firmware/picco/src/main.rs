@@ -46,7 +46,7 @@ fn main() {
     crash::install();
     if let Err(error) = run() {
         log::error!("Reader stopped: {error}");
-        crash::stopped(&error);
+        crash::recover(&error);
     }
     loop {
         std::thread::sleep(Duration::from_secs(10));
@@ -296,6 +296,7 @@ fn run() -> Result<(), String> {
     let mut setup = setup::Setup::default();
     let mut last_input = Instant::now();
     let mut busy_since: Option<(Instant, bool)> = None;
+    let mut power_log = crash::PowerLog::start(conditions(&screen, &reader.state));
     // Keeps the radio awake while network work is in flight, and while a
     // menu is open, because a request starts from one.
     macro_rules! attend {
@@ -307,6 +308,7 @@ fn run() -> Result<(), String> {
                 || kosync.as_ref().is_some_and(|sync| sync.is_busy());
             if let Some(wifi) = screen.wifi() {
                 wifi.set_attentive(networking);
+                power_log.radio(networking);
             }
         };
     }
@@ -333,7 +335,8 @@ fn run() -> Result<(), String> {
     // reading position to reach the sync server: when the timer should wake
     // the reader, and a checksum of that page.
     let mut retiring = None::<(Option<Duration>, u32)>;
-    let mut power_log = crash::PowerLog::start(screen.battery());
+    // Pages still to turn unaided, how often, and when the next is due.
+    let mut turns = None::<(u16, Duration, Instant)>;
     // Nothing is in progress, so the loop can wait longer for input; each
     // pass wakes the processor from light sleep.
     let mut quiet = false;
@@ -374,6 +377,11 @@ fn run() -> Result<(), String> {
                 Command::Awake => {
                     stay_awake = true;
                     log::info!("USB awake: automatic sleep suppressed until restart");
+                    None
+                }
+                Command::Turns { count, every } => {
+                    let every = Duration::from_secs(every.into());
+                    turns = Some((count, every, Instant::now() + every));
                     None
                 }
                 Command::Sleep(seconds) => {
@@ -432,6 +440,17 @@ fn run() -> Result<(), String> {
             .or(diagnostic_event)
             .or_else(|| screen.event())
             .or_else(|| {
+                let (left, every, due) = turns?;
+                if left == 0 {
+                    turns = None;
+                    return None;
+                }
+                (Instant::now() >= due).then(|| {
+                    turns = Some((left - 1, every, due + every));
+                    input::Event::Turn(Turn::Next)
+                })
+            })
+            .or_else(|| {
                 screen
                     .remote_turn(&reader.state, !ui.is_open())
                     .map(input::Event::Turn)
@@ -439,6 +458,7 @@ fn run() -> Result<(), String> {
         // A press while the position is still being sent wakes the reader.
         if retiring.is_some() && event.is_some() {
             retiring = None;
+            idle.activity(idle_epoch.elapsed().as_millis().min(u64::MAX as u128) as u64);
             if let Some(sync) = kosync.as_mut() {
                 sync.cancel_and_wait(Duration::ZERO);
             }
@@ -454,6 +474,7 @@ fn run() -> Result<(), String> {
         }
         if let Some(event) = event {
             idle.activity(idle_epoch.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            crash::working();
             ui.set_battery(screen.battery().and_then(|sample| sample.percentage));
             ui.set_device_status(&format!(
                 "{} | {}{}",
@@ -614,6 +635,7 @@ fn run() -> Result<(), String> {
                         ui.set_sleep_available(false);
                     }
                 }
+                power_log.page();
                 log::info!(
                     "Page {}/{}: input {} ms, render {} ms, display {} ms, save {} ms",
                     reader.page_index() + 1,
@@ -889,10 +911,15 @@ fn run() -> Result<(), String> {
             || screen.catalog.is_busy()
             || updater.is_busy()
             || kosync.as_ref().is_some_and(|sync| sync.is_busy());
-        let automatic_sleep = idle.poll(idle_now, journal.is_some(), working);
         // Deep sleep drops the USB connection, so an attached host keeps the
         // device awake; it is then powered and usually being driven over USB.
+        // The idle interval starts again when the host leaves.
         let hosted = unsafe { esp_idf_svc::sys::usb_serial_jtag_is_connected() };
+        let automatic_sleep = idle.poll(
+            idle_now,
+            journal.is_some() && !hosted && !stay_awake,
+            working,
+        );
         // A host loses the device when the processor sleeps, so one that is
         // attached keeps it awake.
         awake.hold(hosted);
@@ -908,8 +935,7 @@ fn run() -> Result<(), String> {
             && screen.tailnet.driver().is_none()
             && !cfg!(feature = "bluetooth");
         let wake_after = timed_sleep.take();
-        let asked =
-            manual_sleep || wake_after.is_some() || (automatic_sleep && !stay_awake && !hosted);
+        let asked = manual_sleep || wake_after.is_some() || automatic_sleep;
         // When to sleep now, and the checksum of a sleep page already shown.
         let mut sleeping = None::<(Option<Duration>, Option<u32>)>;
         if let Some((wake_after, shown)) = retiring {
@@ -957,7 +983,7 @@ fn run() -> Result<(), String> {
         }
         if let Some((wake_after, shown)) = sleeping {
             // Written while the card is still mounted.
-            power_log.line("sleep", screen.battery());
+            power_log.line("sleep", conditions(&screen, &reader.state));
             let prepared = (|| -> Result<(), String> {
                 power::wait_for_release()?;
                 if kosync
@@ -1014,7 +1040,9 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        power_log.poll(screen.battery());
+        if power_log.due() {
+            power_log.line("awake", conditions(&screen, &reader.state));
+        }
         if heap_report.elapsed() >= Duration::from_secs(10) {
             report_heap("running");
             log::info!("battery: {:?}", screen.battery());
@@ -1195,5 +1223,14 @@ fn orientation(
         femto_reader::state::Rotation::Clockwise => Orientation::Clockwise,
         femto_reader::state::Rotation::Inverted => Orientation::Inverted,
         femto_reader::state::Rotation::Counterclockwise => Orientation::Counterclockwise,
+    }
+}
+
+/// What the power record notes beside the battery.
+fn conditions(screen: &panel::Screen, state: &ReaderState) -> crash::Conditions {
+    crash::Conditions {
+        battery: screen.battery(),
+        frontlight: state.frontlight.brightness,
+        wifi: screen.wifi_label(),
     }
 }

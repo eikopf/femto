@@ -30,6 +30,12 @@ pub enum Command {
     /// Sleep as the power button would, and wake unaided after this many
     /// seconds, so that a sleep can be tested with nobody at the device.
     Sleep(u16),
+    /// Turn this many pages forward, one every so many seconds, so that
+    /// reading can be measured on battery with nobody at the device.
+    Turns {
+        count: u16,
+        every: u16,
+    },
     Swipe(crate::input::Turn),
     /// A vertical swipe on the reading page.
     Slide {
@@ -86,6 +92,13 @@ fn parse(line: &str) -> Option<Command> {
         ("fault", "") => Command::Fault,
         ("tasks", "") => Command::Tasks,
         ("sleep", seconds) => Command::Sleep(seconds.parse().ok().filter(|n| *n >= MIN_SLEEP)?),
+        ("turns", arguments) => {
+            let (count, every) = arguments.split_once(' ')?;
+            Command::Turns {
+                count: count.parse().ok()?,
+                every: every.parse().ok().filter(|n| *n > 0)?,
+            }
+        }
         ("swipe", "next") => Command::Swipe(crate::input::Turn::Next),
         ("swipe", "prev") => Command::Swipe(crate::input::Turn::Previous),
         ("swipe", "up") => Command::Slide { up: true },
@@ -228,6 +241,13 @@ mod tests {
         assert_eq!(
             commands(b"femto sleep 4\nfemto sleep\nfemto sleep 70000\nfemto sleep 30\n"),
             [Command::Sleep(30)]
+        );
+        assert_eq!(
+            commands(b"femto turns 3\nfemto turns 3 0\nfemto turns x 4\nfemto turns 300 20\n"),
+            [Command::Turns {
+                count: 300,
+                every: 20
+            }]
         );
         assert_eq!(
             commands(b"femto fault\nfemto cat ../state\nfemto cat crash.log\n"),

@@ -3,7 +3,9 @@
 //! Credentials kept here do not leave the device with the SD card. The
 //! partition is not encrypted: flash encryption is disabled on the Picco, so
 //! a full flash read over USB still reveals them.
+use esp_idf_svc::handle::RawHandle;
 use esp_idf_svc::nvs::{EspDefaultNvs, EspDefaultNvsPartition};
+use esp_idf_svc::sys::{self, esp};
 use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
@@ -55,7 +57,14 @@ pub fn set(key: &str, value: &[u8]) -> Result<(), String> {
     if value.len() > MAX_VALUE_BYTES {
         return Err(format!("Setting {key} exceeds {MAX_VALUE_BYTES} bytes"));
     }
+    let name = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
     crate::threads::on_internal_stack(|| {
-        open(true)?.set_blob(key, value).map_err(|e| e.to_string())
+        let nvs = open(true)?;
+        // `EspNvs::set_blob` erases the key first, which loses the stored
+        // value when the write fails or the reader resets between the two.
+        // NVS replaces a blob by itself, keeping the old one until then.
+        esp!(unsafe { sys::nvs_set_blob(nvs.handle(), name.as_ptr(), value.as_ptr().cast(), value.len()) })
+            .and_then(|()| esp!(unsafe { sys::nvs_commit(nvs.handle()) }))
+            .map_err(|e| e.to_string())
     })
 }

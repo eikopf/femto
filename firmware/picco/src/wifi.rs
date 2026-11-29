@@ -34,6 +34,14 @@ pub struct Visible {
 type Driver = EspWifi<'static>;
 type Watch = esp_idf_svc::eventloop::EspSubscription<'static, esp_idf_svc::eventloop::System>;
 
+/// How the radio rests while nothing is in flight: it wakes for one beacon
+/// in [`LISTEN_BEACONS`] instead of for each that announces broadcasts.
+const DOZING: sys::wifi_ps_type_t = sys::wifi_ps_type_t_WIFI_PS_MAX_MODEM;
+/// Beacons are usually 102 ms apart, so this is about a second, for which
+/// the access point holds what arrives. Nothing reaches the reader unasked
+/// while it rests; work of its own wakes the radio fully first.
+const LISTEN_BEACONS: u16 = 10;
+
 pub struct Station {
     /// Creates the driver on first use; the radio stack stays unallocated
     /// while Wi-Fi is off.
@@ -137,7 +145,7 @@ impl Station {
         let driver = self.driver.as_mut().expect("driver created");
         if !driver.is_started().map_err(|e| e.to_string())? {
             driver.start().map_err(|e| e.to_string())?;
-            // A started driver sleeps between beacons until told otherwise.
+            unsafe { sys::esp_wifi_set_ps(DOZING) };
             self.attentive = false;
         }
         self.next_scan = Instant::now();
@@ -182,7 +190,7 @@ impl Station {
         let mode = if attentive {
             sys::wifi_ps_type_t_WIFI_PS_NONE
         } else {
-            sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM
+            DOZING
         };
         if unsafe { sys::esp_wifi_set_ps(mode) } == sys::ESP_OK {
             self.attentive = attentive;
@@ -300,6 +308,18 @@ impl Station {
             }
         }
         configured.map_err(|e| e.to_string())?;
+        // The wrapper leaves the listen interval at the driver's default.
+        unsafe {
+            let mut native: sys::wifi_config_t = core::mem::zeroed();
+            if sys::esp_wifi_get_config(sys::wifi_interface_t_WIFI_IF_STA, &mut native)
+                == sys::ESP_OK
+            {
+                native.sta.listen_interval = LISTEN_BEACONS;
+                sys::esp_wifi_set_config(sys::wifi_interface_t_WIFI_IF_STA, &mut native);
+            }
+            // The copy holds the password.
+            core::ptr::write_volatile(&mut native, core::mem::zeroed());
+        }
         let now = Instant::now();
         self.target = Some(ssid.into());
         self.direct = false;

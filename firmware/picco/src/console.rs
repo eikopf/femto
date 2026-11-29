@@ -12,6 +12,23 @@ const CHUNK_TIMEOUT_MS: u32 = 5000;
 /// How often an unanswered acknowledgement is repeated.
 const ACK_REPEAT_MS: u32 = 1000;
 
+/// Detaches from the USB host for a moment, so that it enumerates the device
+/// again. A host that got no answer while the device slept stops asking, and
+/// a restart alone does not reach it: the USB peripheral keeps running.
+pub fn reattach() {
+    // USB_SERIAL_JTAG_CONF0_REG: PAD_PULL_OVERRIDE puts the pull resistors
+    // under the bits beside it, and clearing DP_PULLUP reads as unplugged.
+    const CONF0: *mut u32 = 0x6003_8018 as *mut u32;
+    const PAD_PULL_OVERRIDE: u32 = 1 << 8;
+    const DP_PULLUP: u32 = 1 << 9;
+    unsafe {
+        let conf = CONF0.read_volatile();
+        CONF0.write_volatile((conf | PAD_PULL_OVERRIDE) & !DP_PULLUP);
+        sys::vTaskDelay(sys::configTICK_RATE_HZ / 4);
+        CONF0.write_volatile(conf);
+    }
+}
+
 pub struct Console {
     parser: Parser,
     enabled: bool,

@@ -337,6 +337,8 @@ fn run() -> Result<(), String> {
     let mut retiring = None::<(Option<Duration>, u32)>;
     // Pages still to turn unaided, how often, and when the next is due.
     let mut turns = None::<(u16, Duration, Instant)>;
+    // Until when an attached USB host is treated as absent.
+    let mut unhosted = None::<Instant>;
     // Nothing is in progress, so the loop can wait longer for input; each
     // pass wakes the processor from light sleep.
     let mut quiet = false;
@@ -377,6 +379,11 @@ fn run() -> Result<(), String> {
                 Command::Awake => {
                     stay_awake = true;
                     log::info!("USB awake: automatic sleep suppressed until restart");
+                    None
+                }
+                Command::Battery(seconds) => {
+                    unhosted = Some(Instant::now() + Duration::from_secs(seconds.into()));
+                    power_log.line("test on battery", conditions(&screen, &reader.state));
                     None
                 }
                 Command::Turns { count, every } => {
@@ -914,7 +921,16 @@ fn run() -> Result<(), String> {
         // Deep sleep drops the USB connection, so an attached host keeps the
         // device awake; it is then powered and usually being driven over USB.
         // The idle interval starts again when the host leaves.
-        let hosted = unsafe { esp_idf_svc::sys::usb_serial_jtag_is_connected() };
+        if unhosted.is_some_and(|until| Instant::now() >= until) {
+            // The host gave up on a device that slept through its requests.
+            // It looks again when one attaches, and the restart keeps the
+            // device awake for long enough to answer.
+            power_log.line("test on battery over", conditions(&screen, &reader.state));
+            console::reattach();
+            unsafe { esp_idf_svc::sys::esp_restart() }
+        }
+        let hosted =
+            unhosted.is_none() && unsafe { esp_idf_svc::sys::usb_serial_jtag_is_connected() };
         let automatic_sleep = idle.poll(
             idle_now,
             journal.is_some() && !hosted && !stay_awake,

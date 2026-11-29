@@ -52,8 +52,9 @@ fn record(entry: Arguments) {
 /// and before sleep.
 pub struct PowerLog {
     at: std::time::Instant,
-    /// Microseconds since start, and of them in light sleep, at the last line.
-    seen: (i64, u64),
+    /// Microseconds since start, of them in light sleep, and the number of
+    /// light sleeps, at the last line.
+    seen: (i64, u64, u64),
     /// Pages turned since the last line.
     pages: u32,
     /// How long the radio was kept awake since the last line, and since
@@ -73,7 +74,7 @@ impl PowerLog {
     pub fn start(conditions: Conditions) -> Self {
         let mut log = Self {
             at: std::time::Instant::now(),
-            seen: (0, 0),
+            seen: (0, 0, 0),
             pages: 0,
             radio: std::time::Duration::ZERO,
             radio_since: None,
@@ -107,11 +108,13 @@ impl PowerLog {
             frontlight,
             wifi,
         } = conditions;
-        let now = (
-            unsafe { sys::esp_timer_get_time() },
-            crate::power::light_sleep_micros().unwrap_or(0),
+        let (slept, sleeps) = crate::power::light_sleep().unwrap_or((0, 0));
+        let now = (unsafe { sys::esp_timer_get_time() }, slept, sleeps);
+        let (elapsed, slept, sleeps) = (
+            now.0 - self.seen.0,
+            now.1.saturating_sub(self.seen.1),
+            now.2.saturating_sub(self.seen.2),
         );
-        let (elapsed, slept) = (now.0 - self.seen.0, now.1.saturating_sub(self.seen.1));
         self.seen = now;
         self.at = std::time::Instant::now();
         let asleep = if elapsed > 0 {
@@ -131,7 +134,8 @@ impl PowerLog {
         let pages = self.pages;
         (self.radio, self.pages) = (std::time::Duration::ZERO, 0);
         let rest = format!(
-            "light sleep {asleep}%, radio awake {radio}%, {pages} pages, frontlight {frontlight}, {wifi}"
+            "light sleep {asleep}% in {sleeps} sleeps over {} s, radio awake {radio}%, {pages} pages, frontlight {frontlight}, {wifi}",
+            elapsed / 1_000_000
         );
         match battery {
             Some(battery) => append(

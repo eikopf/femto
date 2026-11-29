@@ -36,6 +36,10 @@ pub enum Command {
         count: u16,
         every: u16,
     },
+    /// Behave for this many seconds as with no USB host attached, so that
+    /// what the reader does on battery can be measured over the cable. The
+    /// host loses the device for that time.
+    Battery(u16),
     Swipe(crate::input::Turn),
     /// A vertical swipe on the reading page.
     Slide {
@@ -99,6 +103,7 @@ fn parse(line: &str) -> Option<Command> {
                 every: every.parse().ok().filter(|n| *n > 0)?,
             }
         }
+        ("battery", seconds) => Command::Battery(seconds.parse().ok().filter(|n| *n > 0)?),
         ("swipe", "next") => Command::Swipe(crate::input::Turn::Next),
         ("swipe", "prev") => Command::Swipe(crate::input::Turn::Previous),
         ("swipe", "up") => Command::Slide { up: true },
@@ -243,11 +248,16 @@ mod tests {
             [Command::Sleep(30)]
         );
         assert_eq!(
-            commands(b"femto turns 3\nfemto turns 3 0\nfemto turns x 4\nfemto turns 300 20\n"),
-            [Command::Turns {
-                count: 300,
-                every: 20
-            }]
+            commands(
+                b"femto turns 3\nfemto turns 3 0\nfemto turns x 4\nfemto turns 300 20\nfemto battery 0\nfemto battery 90\n"
+            ),
+            [
+                Command::Turns {
+                    count: 300,
+                    every: 20
+                },
+                Command::Battery(90)
+            ]
         );
         assert_eq!(
             commands(b"femto fault\nfemto cat ../state\nfemto cat crash.log\n"),

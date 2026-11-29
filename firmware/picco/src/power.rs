@@ -152,10 +152,13 @@ pub fn report_modes() {
     }
 }
 
-/// Microseconds the processor has spent in light sleep since start.
-pub fn light_sleep_micros() -> Option<u64> {
+/// Microseconds the processor has spent in light sleep since start, and
+/// how many times it has entered it.
+pub fn light_sleep() -> Option<(u64, u64)> {
     let report = modes()?;
     let line = report.lines().find(|line| line.starts_with("SLEEP"))?;
     // Mode, frequency and its unit, then the time.
-    line.split_whitespace().nth(3)?.parse().ok()
+    let micros = line.split_whitespace().nth(3)?.parse().ok()?;
+    let (_, counts) = report.split_once("light_sleep_counts:")?;
+    Some((micros, counts.split_whitespace().next()?.parse().ok()?))
 }

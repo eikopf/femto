@@ -84,3 +84,27 @@ fn invalid_frames_preserve_every_output_in_every_orientation() {
         assert!(low.iter().all(|p| *p == 0x5a));
     }
 }
+#[test]
+fn only_the_display_levels_are_accepted_at_any_position() {
+    // The last pixels cover every place in the final word of the frame.
+    for position in [0, 1, 2, 3, 480 * 800 - 3, 480 * 800 - 2, 480 * 800 - 1] {
+        for value in 0..=255u8 {
+            let mut pixels = vec![0; 480 * 800];
+            pixels[position] = value;
+            let mut high = vec![0; PLANE_BYTES];
+            let mut low = high.clone();
+            assert_eq!(
+                Orientation::Portrait.monochrome(&pixels, &mut high).is_ok(),
+                matches!(value, 0 | 255),
+                "{value} at {position}"
+            );
+            assert_eq!(
+                Orientation::Portrait
+                    .grayscale(&pixels, &mut high, &mut low)
+                    .is_ok(),
+                matches!(value, 0 | 85 | 170 | 255),
+                "{value} at {position}"
+            );
+        }
+    }
+}

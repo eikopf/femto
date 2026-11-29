@@ -185,6 +185,12 @@ fn frontlight_state_defaults_and_invalid_ranges() {
     let mut state: ReaderState = serde_json::from_value(value).unwrap();
     assert_eq!(state.frontlight.brightness, 0);
     assert_eq!(state.frontlight.warmth, 4);
+    // A state saved before the side switch was read gives it the light.
+    let mut value = serde_json::to_value(ReaderState::default()).unwrap();
+    let gestures = value["gestures"].as_object_mut().unwrap();
+    assert!(gestures.remove("switch").is_some());
+    let older: ReaderState = serde_json::from_value(value).unwrap();
+    assert_eq!(older.gestures, Default::default());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("reader.json");
     let (mut journal, _) = StateJournal::open(dir.path()).unwrap();

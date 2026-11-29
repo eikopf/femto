@@ -87,6 +87,35 @@ impl Buttons {
     }
 }
 
+/// A debounced two-position switch. It has no resting position, so the one
+/// it is first seen in reports nothing and each later move reports once.
+#[derive(Default)]
+pub struct Switch {
+    candidate: bool,
+    since: u64,
+    settled: Option<bool>,
+}
+
+impl Switch {
+    /// Takes whether the contact is closed and returns the new position once
+    /// a move has lasted [`DEBOUNCE_MS`]. Timestamps are monotonic
+    /// milliseconds.
+    pub fn sample(&mut self, closed: bool, now: u64) -> Option<bool> {
+        if closed != self.candidate || now < self.since {
+            self.candidate = closed;
+            self.since = now;
+        }
+        if now - self.since < DEBOUNCE_MS || self.settled == Some(closed) {
+            return None;
+        }
+        self.settled.replace(closed).map(|_| closed)
+    }
+    /// The debounced position, once one is known.
+    pub fn settled(&self) -> Option<bool> {
+        self.settled
+    }
+}
+
 /// Producer-side barrier for input events across display-view changes.
 #[derive(Default)]
 pub struct ViewGate {

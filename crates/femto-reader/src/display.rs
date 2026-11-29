@@ -56,6 +56,14 @@ pub(crate) fn text_level(value: u8, levels: u16) -> u8 {
     (((value as u16 * steps + 127) / 255) * 255 / steps) as u8
 }
 
+/// Reverses the levels of a rendered view: white becomes black, and each
+/// gray the other.
+pub fn invert(pixels: &mut [u8]) {
+    for pixel in pixels {
+        *pixel = !*pixel;
+    }
+}
+
 /// Draws a black hourglass on a white square near the top-right corner,
 /// inset by the default page margin so it does not touch the panel edge.
 pub(crate) fn busy_mark(pixels: &mut [u8], width: usize) {

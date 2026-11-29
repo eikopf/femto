@@ -166,17 +166,20 @@ enum Command {
     Set(Setting, usize),
     SwapPageButtons,
     StatusLine,
+    Invert,
     SyncAutomatically,
     SyncConflict,
     SwapMenuButtons,
 }
 
-/// A touch gesture on the reading page that is not a page turn.
+/// A reading control that is not a page turn: a touch gesture on the page,
+/// or a device's two-position switch being moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     SwipeUp,
     SwipeDown,
     Hold,
+    Switch,
 }
 impl Gesture {
     fn action(self, gestures: &mut crate::state::Gestures) -> &mut crate::state::GestureAction {
@@ -184,6 +187,7 @@ impl Gesture {
             Self::SwipeUp => &mut gestures.swipe_up,
             Self::SwipeDown => &mut gestures.swipe_down,
             Self::Hold => &mut gestures.hold,
+            Self::Switch => &mut gestures.switch,
         }
     }
 }
@@ -1036,17 +1040,35 @@ impl ReaderUi {
         self.selected = target * items;
         Ok(Effect::Redraw)
     }
-    /// Performs the configured action of a reading gesture. Menus ignore it.
+    /// Performs the configured action of a reading control. Menus ignore it,
+    /// except for a switch that puts the light on and off or inverts colors.
     /// Frontlight steps change no pixels, so they request the light only.
     pub fn gesture(&mut self, reader: &mut Reader, gesture: Gesture) -> Result<Effect> {
         use crate::state::GestureAction::*;
-        if self.is_busy() || self.panel.is_some() {
+        let action = *gesture.action(&mut reader.state.gestures);
+        // The switch is not on the page, so what it does to the light or to
+        // every view works behind a menu too.
+        let anywhere = gesture == Gesture::Switch && matches!(action, Light | Invert);
+        if !anywhere && (self.is_busy() || self.panel.is_some()) {
             return Ok(Effect::Unchanged);
         }
-        let action = *gesture.action(&mut reader.state.gestures);
         let light = &mut reader.state.frontlight;
         let (level, limit, up) = match action {
             Nothing => return Ok(Effect::Unchanged),
+            Invert => {
+                reader.state.inverted = !reader.state.inverted;
+                return Ok(Effect::Redraw);
+            }
+            Light => {
+                light.toggle();
+                self.light_request = true;
+                // Only the light's own controls show its level.
+                return Ok(if self.panel == Some(Panel::Light) {
+                    Effect::Redraw
+                } else {
+                    Effect::Unchanged
+                });
+            }
             Brighter => (&mut light.brightness, 10, true),
             Dimmer => (&mut light.brightness, 10, false),
             Warmer => (&mut light.warmth, 9, true),
@@ -1105,6 +1127,7 @@ impl ReaderUi {
             },
             Command::SwapPageButtons => Control::Toggle(state.swap_page_buttons),
             Command::StatusLine => Control::Toggle(state.layout.footer != 0),
+            Command::Invert => Control::Toggle(state.inverted),
             Command::SyncAutomatically => Control::Toggle(state.sync_automatically),
             Command::SwapMenuButtons => Control::Toggle(state.swap_menu_buttons),
             Command::AutoUpdate => Control::Toggle(state.check_updates),
@@ -1139,7 +1162,7 @@ impl ReaderUi {
             Setting::Brightness | Setting::Warmth => {
                 let light = &mut reader.state.frontlight;
                 if setting == Setting::Brightness {
-                    light.brightness = position as u8;
+                    light.set_brightness(position as u8);
                 } else {
                     light.warmth = position as u8;
                 }
@@ -2127,6 +2150,10 @@ impl ReaderUi {
                 reader.state.swap_page_buttons = !reader.state.swap_page_buttons;
                 Ok(Effect::Redraw)
             }
+            Command::Invert => {
+                reader.state.inverted = !reader.state.inverted;
+                Ok(Effect::Redraw)
+            }
             Command::StatusLine => {
                 if self.is_navigating() || self.is_reflowing() || self.is_opening() {
                     return Ok(Effect::Unchanged);
@@ -2351,6 +2378,7 @@ impl ReaderUi {
                         .then(|| ("Gestures".into(), Command::Open(Panel::Gestures))),
                 )
                 .chain(std::iter::once(("Status line".into(), Command::StatusLine)))
+                .chain(std::iter::once(("Invert colors".into(), Command::Invert)))
                 .chain(std::iter::once((
                     "Remote buttons".into(),
                     Command::Open(Panel::Remote),
@@ -2871,6 +2899,7 @@ impl ReaderUi {
                 ("Swipe up", Gesture::SwipeUp),
                 ("Swipe down", Gesture::SwipeDown),
                 ("Touch and hold", Gesture::Hold),
+                ("Side switch", Gesture::Switch),
             ]
             .into_iter()
             .map(|(label, gesture)| {
@@ -3007,6 +3036,9 @@ impl ReaderUi {
         let mut pixels = self.render_view(reader, levels)?;
         if self.is_busy() {
             crate::display::busy_mark(&mut pixels, reader.state.layout.width as usize);
+        }
+        if reader.state.inverted {
+            crate::display::invert(&mut pixels);
         }
         Ok(pixels)
     }

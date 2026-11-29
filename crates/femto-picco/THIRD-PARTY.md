@@ -8,6 +8,8 @@ TMA525C initialization, PIP report fields, and coordinate conventions follow `li
 
 The frontlight register sequence and discrete dual-channel level table follow `libs/hardware/FrontlightManager/src/FrontlightManager.cpp` in the same revision. `src/frontlight/table.rs` copies the MIT-licensed table. Brightness selects ten exact table columns plus off; warmth selects ten rows. The reference's percentage interpolation is not implemented. Physical brightness, color temperature, and power use remain unqualified.
 
+The side switch pin, pull-up and polarity follow the same board configuration. Femto acts on a move in either direction and debounces for 30 ms where the reference notes 5 ms in the stock firmware.
+
 Picco battery pin/divider selection, SGM41562 status decoding, and the charging/discharging voltage tables follow `libs/hardware/BoardConfig/include/BoardConfig.h` and `libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp` at the same revision. The tables in `src/battery.rs` retain the reference's duplicate-anchor interpolation. Femto does not copy the charger configuration or ship-mode writes. Voltage estimates and status bits require physical qualification.
 
 Display deep-sleep commands and power-down ordering follow the same SSD1677/SSD2677 driver files. Firmware GPIO2 RTC wake setup, SD bus parking, shared-rail shutdown, and GPIO hold behavior follow `libs/hardware/PowerManager/src/PowerManager.cpp` and the board configuration at the pinned revision. The firmware adds journal-save gating and a bounded release wait. Physical sleep/wake behavior has not been qualified.

@@ -29,6 +29,7 @@ Femto is a prototype. It has run on one Picco and has not been tried on any othe
 | Tap the middle | Open the menu |
 | Swipe up or down | Frontlight brighter or dimmer |
 | Touch and hold | Frontlight controls |
+| Side switch | Light on and off |
 | Power button | Sleep and wake |
 
 In menus, the page buttons move the selection, the power button selects, and holding a page button goes back.

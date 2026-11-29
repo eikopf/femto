@@ -14,7 +14,7 @@ import zlib
 CHUNK_BYTES = 2048
 # Offsets whose first acknowledgement is ignored, to test its repetition.
 DROP_ACKS = {int(offset) for offset in os.environ.get("FEMTO_DROP_ACKS", "").split()}
-EVENTS = ["next", "prev", "select", "back", "power", "hold"]
+EVENTS = ["next", "prev", "select", "back", "power", "hold", "switch"]
 
 
 class Port:

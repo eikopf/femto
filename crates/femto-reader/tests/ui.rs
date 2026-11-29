@@ -2502,9 +2502,69 @@ fn reading_gestures_step_the_light_open_its_panel_and_are_configurable() {
     ui.back(&mut reader).unwrap();
     assert!(!ui.is_open());
 
+    // The side switch puts the light out and back on as bright as it was,
+    // behind a menu as well, where only the light's own controls redraw.
+    reader.state.frontlight.brightness = 7;
+    assert_eq!(
+        ui.gesture(&mut reader, Gesture::Switch).unwrap(),
+        Effect::Unchanged
+    );
+    assert_eq!(reader.state.frontlight.brightness, 0);
+    assert!(ui.take_light_request());
+    ui.open();
+    assert_eq!(
+        ui.gesture(&mut reader, Gesture::Switch).unwrap(),
+        Effect::Unchanged
+    );
+    assert_eq!(reader.state.frontlight.brightness, 7);
+    assert!(ui.take_light_request());
+    ui.choose(&mut reader, "Frontlight").unwrap();
+    ui.choose(&mut reader, "Turn off").unwrap();
+    assert_eq!(
+        ui.gesture(&mut reader, Gesture::Switch).unwrap(),
+        Effect::Redraw
+    );
+    assert_eq!(reader.state.frontlight.brightness, 7);
+    // A light that has never been on comes on at a middle level.
+    reader.state.frontlight = Default::default();
+    ui.gesture(&mut reader, Gesture::Switch).unwrap();
+    assert_eq!(reader.state.frontlight.brightness, 5);
+    ui.take_light_request();
+
+    // Inverting exchanges the levels of the page and of menus, from the
+    // switch behind a menu as well, and Settings has a switch for it.
+    ui.back(&mut reader).unwrap();
+    while ui.is_open() {
+        ui.back(&mut reader).unwrap();
+    }
+    let page = ui.render(&mut reader, 4).unwrap();
+    reader.state.gestures.switch = GestureAction::Invert;
+    assert_eq!(
+        ui.gesture(&mut reader, Gesture::Switch).unwrap(),
+        Effect::Redraw
+    );
+    let dark = ui.render(&mut reader, 4).unwrap();
+    assert!(page.iter().zip(&dark).all(|(a, b)| *a == 255 - *b));
+    ui.open();
+    let menu = ui.render(&mut reader, 4).unwrap();
+    assert_eq!(
+        ui.gesture(&mut reader, Gesture::Switch).unwrap(),
+        Effect::Redraw
+    );
+    assert!(!reader.state.inverted);
+    let light = ui.render(&mut reader, 4).unwrap();
+    assert!(menu.iter().zip(&light).all(|(a, b)| *a == 255 - *b));
+    go(&mut ui, &mut reader, &["Settings", "Invert colors"]);
+    assert!(reader.state.inverted);
+    ui.choose(&mut reader, "Invert colors").unwrap();
+    assert!(!reader.state.inverted);
+    reader.state.gestures.switch = GestureAction::Light;
+
     // Each activation selects the next action.
     ui.set_gestures_available(true);
     go(&mut ui, &mut reader, &["Settings", "Gestures"]);
+    ui.choose(&mut reader, "Side switch: light on/off").unwrap();
+    assert_eq!(reader.state.gestures.switch, GestureAction::Invert);
     ui.choose(&mut reader, "Touch and hold: frontlight")
         .unwrap();
     ui.choose(&mut reader, "Touch and hold: bookmark").unwrap();

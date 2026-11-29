@@ -47,8 +47,11 @@ Besides taps and horizontal page-turn swipes, the touch decoder reports a vertic
 | Swipe up | Brighter |
 | Swipe down | Dimmer |
 | Touch and hold | Frontlight controls |
+| Side switch, moved either way | Light on/off |
 
-Settings, Gestures lists the three; activating a row selects the next action of nothing, brighter, dimmer, warmer, cooler, frontlight, bookmark and menu. Light steps change the frontlight by one level without redrawing the page. Frontlight controls opened by a gesture return to the page on Back. The assignments are saved with the reading state. Console injection of all three was checked on the tested Picco; recognition of real touches is covered by host tests only.
+Settings, Gestures lists the four; activating a row selects the next action of nothing, brighter, dimmer, warmer, cooler, light on/off, invert colors, frontlight, bookmark and menu. Light on/off puts a lit light out and brings it back at the brightness it had, or at level 5 when it has not been on. Invert colors shows white on black: every level of the page and of menus is reversed, images included, and the setting is saved; Settings, Invert colors is a switch for the same thing. The page shown while the reader sleeps and the notice during an update are not inverted. Light steps change the frontlight by one level without redrawing the page. Frontlight controls opened by a gesture return to the page on Back. The assignments are saved with the reading state. Console injection of all three was checked on the tested Picco; recognition of real touches is covered by host tests only.
+
+The switch on the side is read on GPIO6 with a pull-up, as the FreeInk board profile gives it from the stock firmware; a move counts once the line has kept its new level for 30 ms. A move in either direction performs the action, so neither position means on, and the position the switch is in at start does nothing. With light on/off or invert colors assigned, the switch also works while a menu is open; its other actions belong to the reading page like the gestures'. While the reader waits for input the line wakes it at the level opposite to the one it rests at.
 
 ## Frontlight
 
@@ -202,7 +205,7 @@ The final platform path configures active-low ext1 wake on GPIO2, enables its RT
 
 Startup releases sleep holds, restores the GPIO4 latch promptly, returns GPIO2 from the RTC domain, and reinitializes peripherals. On an ESP-IDF-reported sleep wake, startup tries the most recently recorded available library book and its saved source position, bypassing the initial library chooser when that succeeds. Missing books or unavailable saved state fall back to ordinary startup. Frontlight settings load from the journal. Wake is a fresh boot, not preservation of the in-memory reader or menu.
 
-Host tests verify shutdown command order for all supported panel variants, faults at each sleep bus boundary, rejection of rendering until reinitialization, and a mandatory full refresh afterward. The UI test verifies that sleep emits one request without changing position or saved settings. Firmware builds verify API linkage and ownership teardown. Physical wake-pin behavior, latch continuity, SD power sequencing, sleep current, RTC-domain power cost, repeated sleep cycles, and state recovery after interrupted sleep entry remain unverified. Automatic low-battery sleep, charging-specific sleep policy, long-press shortcuts, slide-switch handling, physical network-cancellation qualification, and a recoverable installer remain unfinished.
+Host tests verify shutdown command order for all supported panel variants, faults at each sleep bus boundary, rejection of rendering until reinitialization, and a mandatory full refresh afterward. The UI test verifies that sleep emits one request without changing position or saved settings. Firmware builds verify API linkage and ownership teardown. Physical wake-pin behavior, latch continuity, SD power sequencing, sleep current, RTC-domain power cost, repeated sleep cycles, and state recovery after interrupted sleep entry remain unverified. Automatic low-battery sleep, charging-specific sleep policy, long-press shortcuts, physical network-cancellation qualification, and a recoverable installer remain unfinished.
 
 ## Inactivity sleep
 

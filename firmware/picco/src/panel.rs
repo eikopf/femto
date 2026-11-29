@@ -514,6 +514,8 @@ pub fn open() -> Result<Screen, String> {
         PinDriver::input(p.pins.gpio21, Pull::Up).map_err(|e| e.to_string())?,
         PinDriver::input(p.pins.gpio9, Pull::Up).map_err(|e| e.to_string())?,
         PinDriver::input(p.pins.gpio2, Pull::Up).map_err(|e| e.to_string())?,
+        // The switch on the side: its contact closes to ground.
+        PinDriver::input(p.pins.gpio6, Pull::Up).map_err(|e| e.to_string())?,
         touch,
         move || {
             let adc = battery_adc.as_mut()?;

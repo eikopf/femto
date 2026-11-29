@@ -444,6 +444,9 @@ fn run() -> Result<(), String> {
                     femto_reader::ui::Gesture::SwipeDown
                 })),
                 Command::Hold => Some(input::Event::Gesture(femto_reader::ui::Gesture::Hold)),
+                Command::Switch => {
+                    Some(input::Event::Gesture(femto_reader::ui::Gesture::Switch))
+                }
                 Command::Tap { x, y } => Some(input::Event::Tap { x, y }),
                 Command::Type(text) => {
                     for character in text.chars() {
@@ -991,6 +994,8 @@ fn run() -> Result<(), String> {
             && !preparing
             && !dirty
             && carry.is_none()
+            // The gray pass is due a moment after the last input.
+            && !screen.is_unsettled()
             && retiring.is_none()
             && !(ui.is_open() && last_input.elapsed() < MENU_ATTENTION)
             && !ui.is_busy()
@@ -1157,7 +1162,7 @@ fn startup_reader(
             include_str!("../../../tests/fixtures/device-reader.txt"),
         )
     };
-    let rotation = state.rotation;
+    let (rotation, inverted) = (state.rotation, state.inverted);
     let mut startup =
         ReaderStartup::from_document(specimen().map_err(|e| e.to_string())?, fonts, state)
             .map_err(|e| e.to_string())?;
@@ -1173,7 +1178,10 @@ fn startup_reader(
             log::warn!("Cannot open {}: {error}", path.display());
             continue;
         }
-        let pixels = startup.loading_frame(levels).map_err(|e| e.to_string())?;
+        let mut pixels = startup.loading_frame(levels).map_err(|e| e.to_string())?;
+        if inverted {
+            femto_reader::display::invert(&mut pixels);
+        }
         pack_pixels(&pixels, rotation, &mut plane)?;
         drop(pixels);
         screen.present_oriented(&plane, orientation(rotation))?;

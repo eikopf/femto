@@ -6,7 +6,7 @@ use esp_idf_svc::hal::{
     task,
 };
 use femto_picco_board::{
-    input::{Buttons, Press, Turn, ViewGate},
+    input::{Buttons, Press, Switch, Turn, ViewGate},
     orientation::Orientation,
     touch::{Gesture, MAX_REPORT, Touch},
 };
@@ -263,11 +263,11 @@ impl Waker {
     }
 }
 
-/// The controls set up by [`wake_on_low`], as pin numbers plus one.
-static WAKING: [core::sync::atomic::AtomicU8; 4] =
-    [const { core::sync::atomic::AtomicU8::new(0) }; 4];
+/// The controls set up by [`listen`], as pin numbers plus one.
+static WAKING: [core::sync::atomic::AtomicU8; 5] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; 5];
 
-/// Undoes [`wake_on_low`] before a restart. A restart resets the processor
+/// Undoes [`listen`] before a restart. A restart resets the processor
 /// and not the pins, and whatever starts next inherits them: the stock
 /// recovery application, which installs updates, restarted about once a
 /// second without end when it started with these settings in place, until
@@ -288,30 +288,48 @@ extern "C" fn release_controls() {
 }
 
 /// Has a control wake the processor from light sleep and then the input
-/// task, while it is held low. The driver stops listening to a control that
-/// has woken the task, which is what keeps a held one from doing so without
-/// end; [`PinDriver::enable_interrupt`] listens again.
-fn wake_on_low(pin: &mut PinDriver<'static, Input>, handle: usize) -> Result<(), String> {
-    use esp_idf_svc::sys;
+/// task, while it is at the level [`wake_at`] names. The driver stops
+/// listening to a control that has woken the task, which is what keeps a
+/// held one from doing so without end; [`PinDriver::enable_interrupt`]
+/// listens again.
+fn listen(pin: &mut PinDriver<'static, Input>, handle: usize) -> Result<(), String> {
     let slot = WAKING
         .iter()
         .find(|slot| slot.load(Ordering::Relaxed) == 0)
         .ok_or("too many controls")?;
     slot.store(pin.pin() + 1, Ordering::Relaxed);
-    pin.set_interrupt_type(InterruptType::LowLevel)
-        .map_err(|e| e.to_string())?;
     // Only a notification is sent, which an interrupt handler may do.
     unsafe {
         pin.subscribe(move || {
             task::notify_and_yield(handle as _, WAKE);
         })
-        .map_err(|e| e.to_string())?;
-        sys::esp!(sys::gpio_wakeup_enable(
-            pin.pin().into(),
-            sys::gpio_int_type_t_GPIO_INTR_LOW_LEVEL
-        ))
-        .map_err(|e| e.to_string())
     }
+    .map_err(|e| e.to_string())
+}
+
+/// Chooses the level at which a control set up by [`listen`] wakes.
+fn wake_at(pin: &mut PinDriver<'static, Input>, low: bool) -> Result<(), String> {
+    use esp_idf_svc::sys;
+    let (interrupt, wake) = if low {
+        (
+            InterruptType::LowLevel,
+            sys::gpio_int_type_t_GPIO_INTR_LOW_LEVEL,
+        )
+    } else {
+        (
+            InterruptType::HighLevel,
+            sys::gpio_int_type_t_GPIO_INTR_HIGH_LEVEL,
+        )
+    };
+    pin.set_interrupt_type(interrupt)
+        .map_err(|e| e.to_string())?;
+    sys::esp!(unsafe { sys::gpio_wakeup_enable(pin.pin().into(), wake) }).map_err(|e| e.to_string())
+}
+
+/// A button or the touch line, which rests high.
+fn wake_on_low(pin: &mut PinDriver<'static, Input>, handle: usize) -> Result<(), String> {
+    listen(pin, handle)?;
+    wake_at(pin, true)
 }
 
 pub struct InputTask {
@@ -346,6 +364,7 @@ impl InputTask {
         mut previous: PinDriver<'static, Input>,
         mut next: PinDriver<'static, Input>,
         mut select: PinDriver<'static, Input>,
+        mut switch: PinDriver<'static, Input>,
         mut touch: Option<TouchDevice>,
         mut read_battery: impl FnMut() -> Option<[u16; 3]> + Send + 'static,
     ) -> Result<Self, String> {
@@ -366,6 +385,7 @@ impl InputTask {
                 let started = Instant::now();
                 let mut buttons = Buttons::default();
                 let mut power_button = Buttons::default();
+                let mut side = Switch::default();
                 let mut touch_errors = 0;
                 let mut battery_at: Option<Instant> = None;
                 let mut view = ViewGate::default();
@@ -384,6 +404,7 @@ impl InputTask {
                     wake_on_low(&mut previous, handle)?;
                     wake_on_low(&mut next, handle)?;
                     wake_on_low(&mut select, handle)?;
+                    listen(&mut switch, handle)?;
                     if let Some(device) = &mut touch {
                         wake_on_low(&mut device.irq, handle)?;
                     }
@@ -471,6 +492,20 @@ impl InputTask {
                         Some(Press::Long(_)) => send(Event::Back),
                         None => {}
                     }
+                    let was = side.settled();
+                    let moved = side.sample(switch.is_low(), now);
+                    if side.settled() != was {
+                        log::info!("Side switch: contact closed={:?}", side.settled());
+                    }
+                    if moved.is_some()
+                        && let Some(generation) = view.touch()
+                    {
+                        let _ = sender.try_send((
+                            generation,
+                            Instant::now(),
+                            Event::Gesture(femto_reader::ui::Gesture::Switch),
+                        ));
+                    }
                     if let Some(device) = &mut touch {
                         match device.poll(now) {
                             Ok(event) => {
@@ -495,7 +530,8 @@ impl InputTask {
                     let touched = touch
                         .as_ref()
                         .is_some_and(|device| device.enabled && device.irq.is_low());
-                    if touched || previous.is_low() || next.is_low() || select.is_low() {
+                    let moving = side.settled() != Some(switch.is_low());
+                    if touched || moving || previous.is_low() || next.is_low() || select.is_low() {
                         used = Instant::now();
                     }
                     if used.elapsed() < ACTIVE_FOR || !woken {
@@ -511,6 +547,12 @@ impl InputTask {
                     let _ = previous.enable_interrupt();
                     let _ = next.enable_interrupt();
                     let _ = select.enable_interrupt();
+                    // The switch rests at either level and wakes at the other.
+                    if let Some(closed) = side.settled()
+                        && wake_at(&mut switch, !closed).is_ok()
+                    {
+                        let _ = switch.enable_interrupt();
+                    }
                     if let Some(device) = touch.as_mut().filter(|device| device.enabled) {
                         let _ = device.irq.enable_interrupt();
                     }

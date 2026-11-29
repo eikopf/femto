@@ -42,6 +42,14 @@ impl Write for StateBytes {
 pub struct FrontlightSettings {
     pub brightness: u8,
     pub warmth: u8,
+    /// The brightness the light was last switched off from, to which
+    /// [`Self::toggle`] returns; zero when it has not been switched off.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub resume: u8,
+}
+
+fn is_zero(level: &u8) -> bool {
+    *level == 0
 }
 
 impl Default for FrontlightSettings {
@@ -49,16 +57,35 @@ impl Default for FrontlightSettings {
         Self {
             brightness: 0,
             warmth: 4,
+            resume: 0,
         }
     }
 }
 
 impl FrontlightSettings {
+    /// The brightness a light that has never been on is switched on at.
+    const FIRST_ON: u8 = 5;
+
     pub fn validate(self) -> Result<()> {
-        if self.brightness > 10 || self.warmth > 9 {
+        if self.brightness > 10 || self.warmth > 9 || self.resume > 10 {
             return Err(Error::Document("invalid frontlight settings".into()));
         }
         Ok(())
+    }
+    /// Sets the brightness, remembering the level a lit light is put out at.
+    pub fn set_brightness(&mut self, brightness: u8) {
+        if brightness == 0 && self.brightness != 0 {
+            self.resume = self.brightness;
+        }
+        self.brightness = brightness;
+    }
+    /// Puts a lit light out, and an unlit one back on as bright as it was.
+    pub fn toggle(&mut self) {
+        self.set_brightness(match (self.brightness, self.resume) {
+            (0, 0) => Self::FIRST_ON,
+            (0, resume) => resume,
+            _ => 0,
+        });
     }
 }
 
@@ -209,18 +236,24 @@ pub enum GestureAction {
     Dimmer,
     Warmer,
     Cooler,
+    /// Switches the light off, or back on as bright as it was.
+    Light,
+    /// Exchanges black and white on the page and in menus.
+    Invert,
     /// Opens the frontlight controls; Back returns to the page.
     Frontlight,
     Bookmark,
     Menu,
 }
 impl GestureAction {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Nothing,
         Self::Brighter,
         Self::Dimmer,
         Self::Warmer,
         Self::Cooler,
+        Self::Light,
+        Self::Invert,
         Self::Frontlight,
         Self::Bookmark,
         Self::Menu,
@@ -232,6 +265,8 @@ impl GestureAction {
             Self::Dimmer => "dimmer",
             Self::Warmer => "warmer",
             Self::Cooler => "cooler",
+            Self::Light => "light on/off",
+            Self::Invert => "invert colors",
             Self::Frontlight => "frontlight",
             Self::Bookmark => "bookmark",
             Self::Menu => "menu",
@@ -239,12 +274,18 @@ impl GestureAction {
     }
 }
 
-/// The reading gestures that are not page turns, and their actions.
+/// The reading controls that are not page turns, and their actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gestures {
     pub swipe_up: GestureAction,
     pub swipe_down: GestureAction,
     pub hold: GestureAction,
+    /// Moving a device's two-position switch either way.
+    #[serde(default = "switch_action")]
+    pub switch: GestureAction,
+}
+fn switch_action() -> GestureAction {
+    GestureAction::Light
 }
 impl Default for Gestures {
     fn default() -> Self {
@@ -252,6 +293,7 @@ impl Default for Gestures {
             swipe_up: GestureAction::Brighter,
             swipe_down: GestureAction::Dimmer,
             hold: GestureAction::Frontlight,
+            switch: switch_action(),
         }
     }
 }
@@ -295,6 +337,9 @@ pub struct ReaderState {
     /// Looks for a firmware update when the network comes up.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_updates: bool,
+    /// Shows white on black: every view is drawn with its levels reversed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inverted: bool,
     /// Exchanges the directions of a device's two page buttons.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub swap_page_buttons: bool,
@@ -327,6 +372,7 @@ impl Default for ReaderState {
             rotation: Rotation::default(),
             gestures: Gestures::default(),
             check_updates: false,
+            inverted: false,
             swap_page_buttons: false,
             swap_menu_buttons: false,
             sync_automatically: false,

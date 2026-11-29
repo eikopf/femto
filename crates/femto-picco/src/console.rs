@@ -47,6 +47,8 @@ pub enum Command {
     },
     /// A touch held in place on the reading page.
     Hold,
+    /// The side switch moved either way.
+    Switch,
     Tap {
         x: u16,
         y: u16,
@@ -109,6 +111,7 @@ fn parse(line: &str) -> Option<Command> {
         ("swipe", "up") => Command::Slide { up: true },
         ("swipe", "down") => Command::Slide { up: false },
         ("hold", "") => Command::Hold,
+        ("switch", "") => Command::Switch,
         ("frame", "") => Command::Frame,
         ("reboot", "") => Command::Reboot,
         ("update", "") => Command::Update,
@@ -279,11 +282,12 @@ mod tests {
             [Command::Type("http://host:80/a b".into())]
         );
         assert_eq!(
-            commands(b"femto swipe up\nfemto swipe down\nfemto hold\n"),
+            commands(b"femto swipe up\nfemto swipe down\nfemto hold\nfemto switch\n"),
             [
                 Command::Slide { up: true },
                 Command::Slide { up: false },
-                Command::Hold
+                Command::Hold,
+                Command::Switch
             ]
         );
         assert_eq!(

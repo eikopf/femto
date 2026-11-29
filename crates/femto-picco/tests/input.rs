@@ -1,4 +1,4 @@
-use femto_picco_board::input::{Buttons, Press, Turn};
+use femto_picco_board::input::{Buttons, Press, Switch, Turn};
 
 fn immediate(buttons: &mut Buttons, previous: bool, next: bool, now: u64) -> Option<Turn> {
     buttons
@@ -151,4 +151,30 @@ fn view_barrier_suppresses_transition_events_and_requires_button_release() {
     assert_eq!(view.touch(), Some(2));
     assert!(view.change(3, true));
     assert_eq!(view.touch(), None);
+}
+
+#[test]
+fn a_switch_reports_each_settled_move_and_not_where_it_starts() {
+    for start in [false, true] {
+        let mut switch = Switch::default();
+        assert_eq!(switch.settled(), None);
+        for now in [0, 10, 29, 30, 500] {
+            assert_eq!(switch.sample(start, now), None);
+        }
+        assert_eq!(switch.settled(), Some(start));
+        // A bounce restarts the wait, and a move reports once.
+        assert_eq!(switch.sample(!start, 600), None);
+        assert_eq!(switch.sample(start, 610), None);
+        assert_eq!(switch.sample(!start, 620), None);
+        assert_eq!(switch.sample(!start, 649), None);
+        assert_eq!(switch.settled(), Some(start));
+        assert_eq!(switch.sample(!start, 650), Some(!start));
+        assert_eq!(switch.sample(!start, 700), None);
+        assert_eq!(switch.sample(start, 710), None);
+        assert_eq!(switch.sample(start, 740), Some(start));
+        // A clock that goes back restarts the wait as well.
+        assert_eq!(switch.sample(!start, 5), None);
+        assert_eq!(switch.sample(!start, 34), None);
+        assert_eq!(switch.sample(!start, 35), Some(!start));
+    }
 }

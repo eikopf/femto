@@ -1,0 +1,31 @@
+# Runs scripts/check, the gate for the host code, on every pushed branch and
+# on pull requests from forks. The firmware is built by the release workflow.
+name: Check
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  check:
+    # A branch of this repository is checked when it is pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The property tests take minutes without optimization and seconds
+      # with it; debug assertions and overflow checks stay on.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+      CARGO_PROFILE_TEST_OPT_LEVEL: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+      # The runner has its own Cargo, so the pinned one is asked for.
+      - name: Check
+        run: nix-shell shell.nix --run ./scripts/check

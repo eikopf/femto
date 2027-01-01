@@ -42,7 +42,9 @@ For a terminal preview, use `read` with the same book and font arguments. It wri
 ./scripts/check-headscale
 ```
 
-`check` runs formatting, compilation, Clippy, Rust tests, and firmware host checks. It enters `nix-shell` if Cargo is unavailable.
+`check` runs formatting, compilation, Clippy, Rust tests, and firmware host checks. It enters `nix-shell` if Cargo is unavailable. The [Check workflow](../.github/workflows/check.yml) runs it on every pushed branch and on pull requests from forks.
+
+The property tests (`prop_*`) take several minutes unoptimized. Setting `CARGO_PROFILE_DEV_OPT_LEVEL=1` and `CARGO_PROFILE_TEST_OPT_LEVEL=1`, as the workflow does, runs the whole suite in well under a minute once built and keeps debug assertions and overflow checks.
 
 `check-simulator` starts a private Xvfb display, exercises native input and persistence, and captures results under `output/simulator-smoke`. It does not interact with the user's desktop. Wayland runtime remains unqualified.
 

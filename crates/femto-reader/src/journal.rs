@@ -21,8 +21,13 @@ impl StateJournal {
     /// The caller must exclude concurrent owners and keep the filesystem mounted.
     pub fn open(directory: impl AsRef<Path>) -> Result<(Self, ReaderState)> {
         let directory = directory.as_ref().to_path_buf();
-        let (generation, active, state) =
-            load_slots(|slot| read_slot(&directory.join(format!("state{slot}.bin"))))?;
+        let loaded = load_slots(|slot| read_slot(&slot_path(&directory, slot)));
+        let (generation, active, state) = match loaded {
+            Err(Error::Document(_)) if first_save_was_cut_short(&directory)? => {
+                (0, None, ReaderState::default())
+            }
+            loaded => loaded?,
+        };
         Ok((
             Self {
                 directory,
@@ -59,7 +64,7 @@ impl StateJournal {
             .write(true)
             .create(true)
             .truncate(true)
-            .open(self.directory.join(format!("state{slot}.bin")))?;
+            .open(slot_path(&self.directory, slot))?;
         file.write_all(MAGIC)?;
         file.write_all(&generation_bytes)?;
         file.write_all(&payload)?;
@@ -116,7 +121,12 @@ fn load_slots(
     }
 }
 
-fn read_slot(path: &Path) -> Result<Option<Slot>> {
+fn slot_path(directory: &Path, slot: usize) -> PathBuf {
+    directory.join(format!("state{slot}.bin"))
+}
+
+/// Reads at most one byte more than the longest frame.
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -124,11 +134,43 @@ fn read_slot(path: &Path) -> Result<Option<Slot>> {
     };
     let mut bytes = Vec::new();
     file.take((LIMIT + 49) as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn checksum_matches(bytes: &[u8]) -> bool {
+    bytes
+        .split_last_chunk::<32>()
+        .is_some_and(|(frame, digest)| Sha256::digest(frame)[..] == digest[..])
+}
+
+/// Whether the slots are what power loss during the first save leaves: no
+/// second slot, which is written only after a first save succeeded, and a
+/// first slot that begins as generation 1 does but is not whole. Nothing was
+/// saved before it, so the state is the default one. A slot with a matching
+/// checksum is not torn, whatever this version makes of its contents.
+fn first_save_was_cut_short(directory: &Path) -> Result<bool> {
+    let Some(bytes) = read_bytes(&slot_path(directory, 0))? else {
+        return Ok(false);
+    };
+    if read_bytes(&slot_path(directory, 1))?.is_some() {
+        return Ok(false);
+    }
+    let header = [*MAGIC, 1u64.to_le_bytes()].concat();
+    let written = bytes.len().min(header.len());
+    Ok(bytes.len() <= LIMIT + 48
+        && bytes[..written] == header[..written]
+        && !checksum_matches(&bytes))
+}
+
+fn read_slot(path: &Path) -> Result<Option<Slot>> {
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok(None);
+    };
     if bytes.len() < 48 || bytes.len() > LIMIT + 48 || &bytes[..8] != MAGIC {
         return Err(Error::Document("invalid state slot".into()));
     }
     let split = bytes.len() - 32;
-    if Sha256::digest(&bytes[..split])[..] != bytes[split..] {
+    if !checksum_matches(&bytes) {
         return Err(Error::Document("state checksum mismatch".into()));
     }
     let generation = u64::from_le_bytes(bytes[8..16].try_into().unwrap());

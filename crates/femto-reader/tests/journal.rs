@@ -163,6 +163,55 @@ fn journal_reopens_newest_state_and_recovers_from_a_torn_next_write() {
 }
 
 #[test]
+fn a_first_save_cut_short_opens_as_the_default_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, mut state) = StateJournal::open(dir.path()).unwrap();
+    state.layout.font_size = 30.0;
+    journal.save(&state).unwrap();
+    let slot = dir.path().join("state0.bin");
+    let whole = std::fs::read(&slot).unwrap();
+    for length in 0..whole.len() {
+        std::fs::write(&slot, &whole[..length]).unwrap();
+        let (mut reopened, recovered) = StateJournal::open(dir.path()).unwrap();
+        assert_eq!(
+            recovered.layout.font_size,
+            ReaderState::default().layout.font_size
+        );
+        reopened.save(&state).unwrap();
+        assert_eq!(std::fs::read(&slot).unwrap(), whole);
+    }
+}
+
+#[test]
+fn a_damaged_slot_that_is_not_a_first_save_is_kept() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, mut state) = StateJournal::open(dir.path()).unwrap();
+    journal.save(&state).unwrap();
+    let slots = [0, 1].map(|slot| dir.path().join(format!("state{slot}.bin")));
+    let first = std::fs::read(&slots[0]).unwrap();
+    let refused = |slot: &std::path::Path, bytes: &[u8]| {
+        std::fs::write(slot, bytes).unwrap();
+        assert!(StateJournal::open(dir.path()).is_err());
+        assert_eq!(std::fs::read(slot).unwrap(), bytes);
+    };
+    // Whole, from a version this one cannot read.
+    state.version = 999;
+    let mut newer = first[..16].to_vec();
+    newer.extend_from_slice(&serde_json::to_vec(&state).unwrap());
+    let digest = Sha256::digest(&newer);
+    newer.extend_from_slice(&digest);
+    refused(&slots[0], &newer);
+    // A later generation: earlier saves succeeded.
+    let mut later = first.clone();
+    later[8] = 3;
+    refused(&slots[0], &later);
+    // A second slot exists, so a first save succeeded.
+    std::fs::write(&slots[1], b"").unwrap();
+    refused(&slots[0], &first[..20]);
+}
+
+#[test]
 fn invalid_slots_and_failed_writes_are_not_silently_replaced() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("state0.bin"), b"corrupt").unwrap();
